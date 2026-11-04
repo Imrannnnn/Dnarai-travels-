@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import * as Lucide from 'lucide-react'
 import clsx from 'clsx'
 import TravelCardPreview from './TravelCardPreview'
@@ -70,7 +70,7 @@ export default function TravelCardManager({
   const [activeManagerTab, setActiveManagerTab] = useState('generator') // 'generator' | 'saved-cards'
   const [savedCardsSearch, setSavedCardsSearch] = useState('')
 
-  const loadSavedCards = async (filter = savedCardsFilter) => {
+  const loadSavedCards = useCallback(async (filter = savedCardsFilter) => {
     setIsLoadingCards(true)
     try {
       const res = await fetchTravelCards({ status: filter })
@@ -82,11 +82,11 @@ export default function TravelCardManager({
     } finally {
       setIsLoadingCards(false)
     }
-  }
+  }, [savedCardsFilter])
 
   useEffect(() => {
     loadSavedCards(savedCardsFilter)
-  }, [savedCardsFilter])
+  }, [loadSavedCards, savedCardsFilter])
 
   const handleSaveCard = async () => {
     if (!passengerName.trim()) {

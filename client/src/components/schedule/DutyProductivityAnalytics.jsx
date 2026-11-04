@@ -34,7 +34,6 @@ export default function DutyProductivityAnalytics({
   const [selectedStaffId, setSelectedStaffId] = useState(defaultStaffId)
   const [loading, setLoading] = useState(true)
   const [analyticsData, setAnalyticsData] = useState(null)
-  const [selectedStaffDetail, setSelectedStaffDetail] = useState(null)
 
   // Generate Year options (current year +/- 2 years)
   const yearOptions = useMemo(() => {
@@ -81,7 +80,7 @@ export default function DutyProductivityAnalytics({
     badgeColor: 'slate',
   }
 
-  const monthlyTrends = analyticsData?.monthlyTrends || []
+  const monthlyTrends = useMemo(() => analyticsData?.monthlyTrends || [], [analyticsData?.monthlyTrends])
   const staffList = analyticsData?.staffProductivity || []
   const topPerformer = analyticsData?.topPerformer
 
