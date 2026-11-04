@@ -21,14 +21,14 @@ export function startSchedulers() {
     await runPassportExpiryJob().catch((e) => console.error('[job] passportExpiry', e));
   });
 
-  // Twice-daily Staff & Admin Duty Operational Briefings (08:00 WAT morning, 14:00 WAT afternoon)
+  // Twice-daily Staff & Admin Duty Operational Briefings (08:00 WAT morning, 14:00 WAT afternoon, Mon-Sat: no duty on Sunday)
   cron.schedule(
-    '0 8,14 * * *',
+    '0 8,14 * * 1-6',
     async () => {
       await runDailyDutyRemindersJob().catch((e) => console.error('[job] dailyDutyReminders', e));
     },
     { timezone: 'Africa/Lagos' }
   );
 
-  console.log('[jobs] schedulers started (including duty overdue checks and briefings at 08:00 & 14:00 WAT)');
+  console.log('[jobs] schedulers started (including duty overdue checks and Mon-Sat briefings at 08:00 & 14:00 WAT)');
 }

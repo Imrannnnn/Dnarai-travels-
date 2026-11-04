@@ -7,8 +7,12 @@ import {
   deleteDuty,
   fetchOnDutyStaff,
   triggerDailyBriefing,
+  fetchConstantDuties,
+  updateConstantDuties,
+  addGoalToDailyDuty,
 } from '../../data/api'
 import { isSuperAdminUser } from '../../utils/superAdmin'
+import DutyProductivityAnalytics from './DutyProductivityAnalytics'
 
 function formatDateYMD(d = new Date()) {
   const year = d.getFullYear()
@@ -25,6 +29,21 @@ export default function DutyManagementView({ staffMembers = [] }) {
   const [activeStatusFilter, setActiveStatusFilter] = useState('active') // active | history | overdue | all
   const [staffFilter, setStaffFilter] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
+
+  // Constant Duties & Goals State
+  const [constantDuties, setConstantDuties] = useState([
+    { text: 'Check if we have any upcoming flight within 24 hours.', enabled: true },
+    { text: 'Check if we have any upcoming flight within the week.', enabled: true },
+    { text: 'Check if there has been a change in the timing or route by the airline.', enabled: true },
+  ])
+  const [isEditConstantModalOpen, setIsEditConstantModalOpen] = useState(false)
+  const [editingConstantList, setEditingConstantList] = useState([])
+  const [savingConstant, setSavingConstant] = useState(false)
+  const [quickGoalText, setQuickGoalText] = useState('')
+  const [addingQuickGoal, setAddingQuickGoal] = useState(false)
+
+  // Sunday Check
+  const isSundayToday = new Date().getDay() === 0
 
   // Create Duty Modal State
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
@@ -44,17 +63,24 @@ export default function DutyManagementView({ staffMembers = [] }) {
   const [newChecklistText, setNewChecklistText] = useState('')
   const [expandedChecklistAssignId, setExpandedChecklistAssignId] = useState(null)
 
-  // Load duties and on-duty list
+  // Load duties, constant duties, and on-duty list
   const loadData = async () => {
     setLoading(true)
     try {
       const todayYmd = formatDateYMD(new Date())
-      const [dutyRes, onDutyRes] = await Promise.all([
+      const [dutyRes, onDutyRes, constRes] = await Promise.all([
         fetchDuties(),
         fetchOnDutyStaff({ date: todayYmd }),
+        fetchConstantDuties().catch((e) => {
+          console.error('Failed to load constant duties:', e)
+          return null
+        }),
       ])
       if (dutyRes?.ok) setDuties(dutyRes.duties || [])
       if (onDutyRes?.ok) setOnDutyStaff(onDutyRes.onDuty || [])
+      if (constRes?.ok && Array.isArray(constRes.constantDuties) && constRes.constantDuties.length > 0) {
+        setConstantDuties(constRes.constantDuties)
+      }
     } catch (err) {
       console.error('Failed to load duty data:', err)
     } finally {
@@ -203,6 +229,76 @@ export default function DutyManagementView({ staffMembers = [] }) {
     }
   }
 
+  // Import constant goals to duty checklist in Create Duty modal
+  const handleImportConstantGoals = () => {
+    const enabledConstants = constantDuties.filter((d) => d.enabled !== false)
+    if (enabledConstants.length === 0) return
+    const newItems = enabledConstants
+      .filter((c) => !checklistItems.some((item) => item.text.toLowerCase() === c.text.toLowerCase()))
+      .map((c) => ({
+        id: `${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+        text: c.text,
+        isConstant: true,
+      }))
+    setChecklistItems((prev) => [...prev, ...newItems])
+  }
+
+  // Save edited constant duties
+  const handleSaveConstantDuties = async (e) => {
+    e?.preventDefault()
+    setSavingConstant(true)
+    try {
+      const res = await updateConstantDuties({ constantDuties: editingConstantList })
+      if (res?.ok) {
+        setConstantDuties(res.constantDuties || editingConstantList)
+        setIsEditConstantModalOpen(false)
+        await loadData()
+        alert('✅ Constant daily duty tasks updated successfully!')
+      } else {
+        alert(res?.message || 'Failed to update constant duties')
+      }
+    } catch (err) {
+      alert(err.message || 'Error updating constant duties')
+    } finally {
+      setSavingConstant(false)
+    }
+  }
+
+  // Reset constant duties to the 3 standard defaults
+  const handleResetConstantDefaults = () => {
+    setEditingConstantList([
+      { id: `${Date.now()}-1`, text: 'Check if we have any upcoming flight within 24 hours.', enabled: true, order: 0 },
+      { id: `${Date.now()}-2`, text: 'Check if we have any upcoming flight within the week.', enabled: true, order: 1 },
+      { id: `${Date.now()}-3`, text: 'Check if there has been a change in the timing or route by the airline.', enabled: true, order: 2 },
+    ])
+  }
+
+  // Quick add custom/manual goal to today's daily duty
+  const handleAddQuickGoal = async (e) => {
+    e?.preventDefault()
+    const text = quickGoalText.trim()
+    if (!text) return
+    if (isSundayToday) {
+      return alert('Notice: Today is Sunday. The office is off-duty and no staff is on duty.')
+    }
+    setAddingQuickGoal(true)
+    try {
+      const todayYmd = formatDateYMD(new Date())
+      const res = await addGoalToDailyDuty({ text, targetDate: todayYmd })
+      if (res?.ok) {
+        setQuickGoalText('')
+        await loadData()
+        alert(`✅ Manual goal added to today's duty routine: "${text}"`)
+      } else {
+        alert(res?.message || 'Failed to add goal')
+      }
+    } catch (err) {
+      alert(err.message || 'Error adding goal')
+    } finally {
+      setAddingQuickGoal(false)
+    }
+  }
+
   // Delete duty handler
   const handleDeleteDuty = async (id) => {
     if (!window.confirm('Are you sure you want to cancel and delete this duty?')) return
@@ -218,11 +314,21 @@ export default function DutyManagementView({ staffMembers = [] }) {
 
   // Trigger daily briefing manual dispatch
   const handleTriggerBriefing = async () => {
+    const today = new Date()
+    if (today.getDay() === 0) {
+      alert('⚠️ Sunday Notice: Today is Sunday. Staff is off-duty and operational briefings/notifications are suspended.')
+      return
+    }
+
     if (!window.confirm('Send daily operational briefing notification now to all on-duty staff and administrators?')) return
     setBriefingSending(true)
     try {
       const res = await triggerDailyBriefing()
       if (res?.ok) {
+        if (res?.skipped) {
+          alert(`ℹ️ Notice: ${res.message || 'Briefing skipped for Sunday.'}`)
+          return
+        }
         alert(
           `✅ Daily Briefing Dispatched!\n\n` +
           `• Slot: ${res.slot === 'morning' ? 'Morning Briefing' : 'Afternoon Review'}\n` +
@@ -274,6 +380,117 @@ export default function DutyManagementView({ staffMembers = [] }) {
 
   return (
     <div className="space-y-6">
+      {/* Sunday Off-Duty Alert Banner */}
+      {isSundayToday && (
+        <div className="flex items-center gap-3 p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200 text-xs font-semibold shadow-xs">
+          <Lucide.Coffee size={20} className="text-amber-600 dark:text-amber-400 shrink-0" />
+          <div className="flex-1">
+            <span className="font-black uppercase tracking-wider block text-amber-950 dark:text-amber-100">
+              Sunday — Agency Off-Duty Notice
+            </span>
+            <span>
+              No staff is scheduled on duty on Sundays. Web push and email notifications are automatically suspended.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* MANDATORY CONSTANT DAILY ROUTINE & GOALS CARD */}
+      <div className="bg-gradient-to-br from-slate-900 via-ocean-950 to-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 text-white shadow-xl relative overflow-hidden">
+        <div className="absolute right-0 top-0 p-6 opacity-10 pointer-events-none">
+          <Lucide.CalendarCheck2 size={140} />
+        </div>
+
+        <div className="relative z-10 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] font-bold uppercase tracking-wider text-ocean-200">
+                <Lucide.Sparkles size={13} className="text-amber-400" />
+                <span>Mandatory Daily Staff Routine (Mon–Sat)</span>
+              </div>
+              <h3 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white flex items-center gap-2">
+                <span>Constant Duty Tasks for Staff</span>
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-300 max-w-2xl">
+                These constant tasks are assigned to on-duty staff every day to tick done. Admins can customize the constant goals or add manual goals alongside them at any time.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingConstantList(
+                    constantDuties.map((d, i) => ({
+                      id: d.id || `${Date.now()}-${i}`,
+                      text: d.text,
+                      enabled: d.enabled !== false,
+                    }))
+                  )
+                  setIsEditConstantModalOpen(true)
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/10 hover:bg-white/20 border border-white/20 text-white rounded-2xl text-xs font-bold transition-all shadow-sm active:scale-95"
+              >
+                <Lucide.Edit3 size={14} className="text-ocean-300" />
+                <span>Edit Constant Goals</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Constant Tasks Display Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
+            {constantDuties
+              .filter((d) => d.enabled !== false)
+              .map((item, idx) => (
+                <div
+                  key={item.id || idx}
+                  className="bg-white/5 border border-white/10 rounded-2xl p-3.5 flex items-start gap-3 hover:bg-white/10 transition-all"
+                >
+                  <span className="h-6 w-6 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 flex items-center justify-center text-xs font-black shrink-0 mt-0.5">
+                    {idx + 1}
+                  </span>
+                  <div className="flex-1 min-w-0">
+                    <span className="text-[10px] font-bold text-ocean-300 uppercase tracking-wider block mb-0.5">
+                      Constant Task {idx + 1}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-100 leading-snug block">
+                      {item.text}
+                    </span>
+                  </div>
+                </div>
+              ))}
+          </div>
+
+          {/* Quick Add Custom Manual Goal to Today's Routine */}
+          <form
+            onSubmit={handleAddQuickGoal}
+            className="pt-3 border-t border-white/10 flex flex-col sm:flex-row gap-2.5"
+          >
+            <div className="relative flex-1">
+              <Lucide.PlusCircle
+                size={15}
+                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="text"
+                placeholder="Add custom/manual goal to today's staff routine (e.g. Verify rescheduled flight with airline)..."
+                value={quickGoalText}
+                onChange={(e) => setQuickGoalText(e.target.value)}
+                className="w-full pl-9 pr-3 py-2.5 text-xs bg-white/10 border border-white/15 rounded-xl text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-ocean-400"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={addingQuickGoal || !quickGoalText.trim()}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-ocean-500 hover:bg-ocean-600 text-white rounded-xl text-xs font-bold transition-all disabled:opacity-50 shrink-0 shadow-md active:scale-95"
+            >
+              <Lucide.Plus size={14} />
+              <span>{addingQuickGoal ? 'Adding Goal...' : '+ Add Goal to Today'}</span>
+            </button>
+          </form>
+        </div>
+      </div>
+
       {/* Top Action Bar */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         {/* Status Filter Tabs */}
@@ -283,6 +500,7 @@ export default function DutyManagementView({ staffMembers = [] }) {
             { id: 'history', label: `History (${completedDuties.length})` },
             { id: 'overdue', label: `Overdue (${overdueDuties.length})` },
             { id: 'all', label: `All (${duties.length})` },
+            { id: 'analytics', label: '📊 Productivity Analytics' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -345,9 +563,12 @@ export default function DutyManagementView({ staffMembers = [] }) {
         </div>
       </div>
 
-      {/* DUTIES LEDGER & HISTORY */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+      {/* DUTIES LEDGER & HISTORY OR PRODUCTIVITY ANALYTICS */}
+      {activeStatusFilter === 'analytics' ? (
+        <DutyProductivityAnalytics staffMembers={staffMembers} />
+      ) : (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm overflow-hidden">
+          <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Lucide.ClipboardList size={18} className="text-ocean-600" />
             <h3 className="text-sm font-black uppercase tracking-tight text-slate-900 dark:text-white font-display">
@@ -448,6 +669,12 @@ export default function DutyManagementView({ staffMembers = [] }) {
                         <Lucide.Clock size={13} />
                         Due {duty.dueDate} at {duty.dueTime}
                       </span>
+                      {duty.isDailyConstant && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border border-purple-200 dark:border-purple-800 flex items-center gap-1">
+                          <Lucide.Sparkles size={11} className="text-purple-600 dark:text-purple-400" />
+                          <span>Constant Routine</span>
+                        </span>
+                      )}
                     </div>
 
                     <h4 className="text-base font-extrabold text-slate-900 dark:text-white">
@@ -618,6 +845,7 @@ export default function DutyManagementView({ staffMembers = [] }) {
           </div>
         )}
       </div>
+      )}
 
       {/* ============================================================= */}
       {/* CREATE DUTY MODAL */}
@@ -817,10 +1045,20 @@ export default function DutyManagementView({ staffMembers = [] }) {
                   Assigned staff will see this as a todo list, track percentage completed, and cannot mark the duty Final Done until all items are checked.
                 </p>
 
-                {/* Quick template suggestions */}
-                <div className="space-y-1">
-                  <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                    Quick Preset Tasks:
+                {/* Quick template suggestions & Constant Duties */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                      Quick Preset Tasks:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleImportConstantGoals}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/60 dark:hover:bg-purple-900/80 text-purple-700 dark:text-purple-300 text-[10px] font-black transition-all border border-purple-200 dark:border-purple-800 shadow-2xs"
+                    >
+                      <Lucide.Sparkles size={11} className="text-purple-600 dark:text-purple-400" />
+                      <span>+ Include 3 Constant Goals</span>
+                    </button>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {[
@@ -952,6 +1190,124 @@ export default function DutyManagementView({ staffMembers = [] }) {
                 >
                   {submitting ? 'Assigning...' : 'Assign Duty & Send Alerts'}
                 </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT CONSTANT DAILY DUTIES & GOALS MODAL */}
+      {isEditConstantModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl w-full max-w-xl shadow-2xl p-6 space-y-5 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="h-9 w-9 rounded-2xl bg-purple-100 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 flex items-center justify-center font-bold">
+                  <Lucide.Sparkles size={18} />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                    Edit Constant Daily Duties & Goals
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Mandatory daily routine tasks automatically received by staff on duty to tick done
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsEditConstantModalOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <Lucide.X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveConstantDuties} className="space-y-4">
+              <div className="space-y-2.5 max-h-[60vh] overflow-y-auto pr-1">
+                {editingConstantList.map((item, index) => (
+                  <div
+                    key={item.id || index}
+                    className="flex items-center gap-2.5 p-2 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700"
+                  >
+                    <span className="h-6 w-6 rounded-lg bg-ocean-100 dark:bg-ocean-950/80 text-ocean-700 dark:text-ocean-300 flex items-center justify-center text-xs font-black shrink-0">
+                      {index + 1}
+                    </span>
+                    <input
+                      type="text"
+                      value={item.text}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        setEditingConstantList((prev) =>
+                          prev.map((c, idx) => (idx === index ? { ...c, text: val } : c))
+                        )
+                      }}
+                      placeholder="Constant duty description..."
+                      className="flex-1 text-xs bg-transparent border-0 text-slate-800 dark:text-white focus:outline-none focus:ring-0 font-medium"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editingConstantList.length <= 1) {
+                          return alert('At least one constant duty task is required.')
+                        }
+                        setEditingConstantList((prev) => prev.filter((_, idx) => idx !== index))
+                      }}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors"
+                      title="Remove task"
+                    >
+                      <Lucide.Trash2 size={14} />
+                    </button>
+                  </div>
+                ))}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingConstantList((prev) => [
+                      ...prev,
+                      {
+                        id: `${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+                        text: '',
+                        enabled: true,
+                        order: prev.length,
+                      },
+                    ])
+                  }}
+                  className="w-full py-2.5 rounded-2xl border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-ocean-500 dark:hover:border-ocean-500 text-slate-600 hover:text-ocean-600 dark:text-slate-400 dark:hover:text-ocean-400 text-xs font-bold transition-all flex items-center justify-center gap-1.5"
+                >
+                  <Lucide.Plus size={14} />
+                  <span>Add Another Constant Duty</span>
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={handleResetConstantDefaults}
+                  className="text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 hover:underline flex items-center gap-1 font-semibold"
+                >
+                  <Lucide.RotateCcw size={12} />
+                  <span>Reset to 3 Standard Defaults</span>
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditConstantModalOpen(false)}
+                    className="px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingConstant}
+                    className="px-5 py-2.5 rounded-xl bg-ocean-600 hover:bg-ocean-700 text-white text-xs font-black uppercase tracking-wider shadow-md transition-all active:scale-95 disabled:opacity-50"
+                  >
+                    {savingConstant ? 'Saving Changes...' : 'Save Constant Goals'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>

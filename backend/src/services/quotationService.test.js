@@ -176,11 +176,12 @@ describe('QuotationService', () => {
       expect(msg).toContain('1:00pm @ ₦134,394 (Fare + Card Processing Fee)');
       expect(msg).toContain('4:00pm @ ₦112,965 (Fare + Card Processing Fee)');
 
+      expect(msg).toContain('*RETURN FLIGHT*');
       expect(msg).toContain('*Sat, 19th, September*');
       expect(msg).toContain('*Lagos → Abuja*');
       expect(msg).toContain('@ ₦243,100 (Fare + Card Processing Fee)');
 
-      expect(msg).toContain('*Service Charge:* ₦10,000 per person for a two-way local ticket');
+      expect(msg).toContain('*Service Charge:* ₦10,000 per person for a Return local ticket');
       expect(msg).toContain('Please note: The airline prices are subject to changes.');
       expect(msg).toContain('-~ *D.Narai*');
       expect(msg).toContain('*Our services end when you successfully arrive at your destination*');

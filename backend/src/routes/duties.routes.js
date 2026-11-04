@@ -4,6 +4,14 @@ import { dutyController } from '../controllers/duty.controller.js';
 
 const router = Router();
 
+// Constant duties & goals endpoints
+router.get('/constant-tasks', requireAuth, requireAgency, dutyController.getConstantDuties);
+router.put('/constant-tasks', requireAuth, requireRole(['admin']), dutyController.updateConstantDuties);
+router.post('/today-goals', requireAuth, requireRole(['admin']), dutyController.addGoalToTodayDuty);
+
+// Productivity & task completion analytics by month and year
+router.get('/analytics', requireAuth, requireAgency, dutyController.getDutyAnalytics);
+
 // Staff duty dashboard endpoints
 router.get('/my-duties', requireAuth, requireAgency, dutyController.getMyDuties);
 router.patch('/assignments/:id/complete', requireAuth, requireAgency, dutyController.completeDutyAssignment);

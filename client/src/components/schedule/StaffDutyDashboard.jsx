@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import * as Lucide from 'lucide-react'
 import clsx from 'clsx'
 import { fetchMyDuties, completeDutyAssignment, updateDutyAssignmentNotes, updateDutyChecklist } from '../../data/api'
+import DutyProductivityAnalytics from './DutyProductivityAnalytics'
 
 export default function StaffDutyDashboard() {
   const [searchParams] = useSearchParams()
@@ -11,6 +12,7 @@ export default function StaffDutyDashboard() {
 
   const [data, setData] = useState({
     isCurrentlyOnDuty: false,
+    isSunday: false,
     todayScheduleInfo: null,
     todayTravels: [],
     assignments: [],
@@ -46,6 +48,7 @@ export default function StaffDutyDashboard() {
       if (res?.ok) {
         setData({
           isCurrentlyOnDuty: res.isCurrentlyOnDuty,
+          isSunday: Boolean(res.isSunday),
           todayScheduleInfo: res.todayScheduleInfo,
           todayTravels: res.todayTravels || [],
           assignments: res.assignments || [],
@@ -325,6 +328,18 @@ export default function StaffDutyDashboard() {
                     </span>
                   </div>
                 </div>
+              ) : data.isSunday ? (
+                <div className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-amber-500/20 border border-amber-500/40 text-amber-200 text-xs font-semibold">
+                  <Lucide.Coffee size={15} className="text-amber-300 shrink-0" />
+                  <div>
+                    <span className="text-xs font-black uppercase tracking-wider block">
+                      Sunday — Off-Duty
+                    </span>
+                    <span className="text-[11px] opacity-80 block text-amber-300">
+                      Agency closed • Notifications suspended
+                    </span>
+                  </div>
+                </div>
               ) : (
                 <div className="inline-flex items-center gap-2.5 px-4 py-2 rounded-2xl bg-slate-800/90 border border-slate-700 text-slate-300 text-xs font-semibold">
                   <span className="h-2.5 w-2.5 rounded-full bg-slate-400"></span>
@@ -412,21 +427,31 @@ export default function StaffDutyDashboard() {
                 className="p-3.5 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 flex items-center justify-between gap-3 hover:border-ocean-300 dark:hover:border-ocean-700 transition-all"
               >
                 <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-xs font-black text-slate-900 dark:text-white">
                       {travel.flightNumber}
                     </span>
                     <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 truncate">
                       {travel.airlineName}
                     </span>
+                    {travel.isTravelCard && (
+                      <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                        Travel Card
+                      </span>
+                    )}
                   </div>
                   <div className="text-xs font-bold text-ocean-700 dark:text-ocean-300 flex items-center gap-1.5">
                     <span>{travel.originCity} ({travel.originIata})</span>
                     <Lucide.ArrowRight size={12} className="text-slate-400 shrink-0" />
                     <span>{travel.destCity} ({travel.destIata})</span>
                   </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    Passenger: <strong className="text-slate-700 dark:text-slate-300">{travel.passengerName}</strong>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate flex items-center justify-between">
+                    <span>Passenger: <strong className="text-slate-700 dark:text-slate-300">{travel.passengerName}</strong></span>
+                    {travel.isTravelCard && (
+                      <a href="/travel-card" className="text-[10px] text-ocean-600 dark:text-ocean-400 font-bold hover:underline inline-flex items-center gap-1">
+                        <Lucide.CreditCard size={11} /> Open Card
+                      </a>
+                    )}
                   </div>
                 </div>
 
@@ -481,6 +506,17 @@ export default function StaffDutyDashboard() {
           >
             Completed ({completedAssignments.length})
           </button>
+          <button
+            onClick={() => setTab('analytics')}
+            className={clsx(
+              'px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider transition-all whitespace-nowrap',
+              tab === 'analytics'
+                ? 'bg-[#00456E] text-white shadow-md shadow-[#00456E]/20'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+            )}
+          >
+            📊 My Productivity
+          </button>
         </div>
 
         <button
@@ -493,8 +529,11 @@ export default function StaffDutyDashboard() {
         </button>
       </div>
 
-      {/* Duty List Cards */}
-      <div className="space-y-4">
+      {/* Duty List Cards OR Personal Productivity Analytics */}
+      {tab === 'analytics' ? (
+        <DutyProductivityAnalytics isStaffSelfView={true} />
+      ) : (
+        <div className="space-y-4">
         {loading ? (
           <div className="p-16 text-center text-slate-400 text-xs flex flex-col items-center justify-center gap-2">
             <Lucide.Loader2 size={24} className="animate-spin text-ocean-600" />
@@ -505,13 +544,17 @@ export default function StaffDutyDashboard() {
             <Lucide.CheckCircle size={40} className="mx-auto mb-3 text-emerald-500 opacity-80" />
             <h4 className="text-base font-bold text-slate-800 dark:text-slate-200">
               {tab === 'today'
-                ? 'No duties scheduled for today'
+                ? data.isSunday
+                  ? 'Sunday — Off-Duty (Office Closed)'
+                  : 'No duties scheduled for today'
                 : tab === 'completed'
                 ? 'No completed duties yet'
                 : 'No duties assigned to you'}
             </h4>
             <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
-              You are all caught up! When admin assigns new tasks or departures to your roster, they will appear here with push & email alerts.
+              {tab === 'today' && data.isSunday
+                ? 'No staff is on duty on Sundays. Web push and email notifications are suspended. Enjoy your Sunday rest!'
+                : 'You are all caught up! When admin assigns new tasks or departures to your roster, they will appear here with push & email alerts.'}
             </p>
           </div>
         ) : (
@@ -588,6 +631,14 @@ export default function StaffDutyDashboard() {
                           Today
                         </span>
                       )}
+
+                      {/* Daily Constant Duty badge */}
+                      {duty.isDailyConstant && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border border-purple-200 dark:border-purple-800 flex items-center gap-1">
+                          <Lucide.Sparkles size={11} className="text-purple-600 dark:text-purple-400" />
+                          <span>Daily Constant Routine</span>
+                        </span>
+                      )}
                     </div>
 
                     <h3
@@ -600,9 +651,21 @@ export default function StaffDutyDashboard() {
                     </h3>
 
                     {duty.description && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
                         {duty.description}
                       </p>
+                    )}
+
+                    {duty.title?.toLowerCase().includes('send reminder to the group of the flight') && (
+                      <div className="mt-2.5">
+                        <a
+                          href="/travel-card"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-ocean-50 hover:bg-ocean-100 text-ocean-700 dark:bg-ocean-950/80 dark:text-ocean-300 rounded-xl text-xs font-bold transition-all border border-ocean-200 dark:border-ocean-800 shadow-2xs"
+                        >
+                          <Lucide.CreditCard size={13} className="text-ocean-600 dark:text-ocean-400" />
+                          <span>View Saved Travel Card & WhatsApp Reminder</span>
+                        </a>
+                      </div>
                     )}
 
                     {/* TODO CHECKLIST SECTION */}
@@ -676,6 +739,17 @@ export default function StaffDutyDashboard() {
                                   className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0 cursor-pointer disabled:cursor-not-allowed"
                                 />
                                 <div className="flex-1 min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
+                                    {item.isConstant !== false ? (
+                                      <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">
+                                        Constant Routine
+                                      </span>
+                                    ) : (
+                                      <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                                        Admin Goal
+                                      </span>
+                                    )}
+                                  </div>
                                   <span
                                     className={clsx(
                                       'text-xs font-bold block leading-tight',
@@ -820,6 +894,7 @@ export default function StaffDutyDashboard() {
           })
         )}
       </div>
+      )}
 
       {/* COMPLETE TASK MODAL */}
       {completeModalAssignment && (

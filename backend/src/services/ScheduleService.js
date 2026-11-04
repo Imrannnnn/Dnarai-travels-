@@ -43,6 +43,11 @@ export const ScheduleService = {
 
     const dayName = getDayName(targetYmd);
 
+    // Sunday rule: No staff on duty on Sunday
+    if (dayName === 'sunday') {
+      return [];
+    }
+
     // Find all active schedules
     const activeSchedules = await StaffSchedule.find({ isActive: true })
       .populate('staffId', 'email role name color pushSubscriptions')

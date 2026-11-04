@@ -25,6 +25,7 @@ const Globe = Lucide.Globe
 const ClipboardCheck = Lucide.ClipboardCheck || Lucide.CheckSquare
 const ShieldCheck = Lucide.ShieldCheck || Lucide.Shield
 const CalendarClock = Lucide.CalendarClock || Lucide.Calendar
+const CreditCard = Lucide.CreditCard || Lucide.FileText
 
 function NavItem({ to, icon: Icon, label, badge, onClick }) {
   const SafeIcon = Icon || Plane
@@ -90,7 +91,8 @@ export default function Navbar() {
       { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
       ...(user?.role === 'staff' || user?.role === 'agent' || user?.role === 'admin' ? [
         { to: '/staff-schedules', icon: CalendarClock, label: 'Schedules' },
-        { to: '/staff-duties', icon: ClipboardCheck, label: 'My Duties' }
+        { to: '/staff-duties', icon: ClipboardCheck, label: 'My Duties' },
+        { to: '/travel-card', icon: CreditCard, label: 'Travel Cards' },
       ] : []),
       ...(user?.role === 'admin' ? [
         { to: '/super-admin', icon: ShieldCheck, label: 'Super Admin' }

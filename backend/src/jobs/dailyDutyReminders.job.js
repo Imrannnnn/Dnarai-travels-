@@ -2,10 +2,12 @@ import { User } from '../models/User.js';
 import { Duty } from '../models/Duty.js';
 import { DutyAssignment } from '../models/DutyAssignment.js';
 import { Booking } from '../models/Booking.js';
+import { TravelCard } from '../models/TravelCard.js';
 import { Notification } from '../models/Notification.js';
-import { ScheduleService, formatDateYMD } from '../services/ScheduleService.js';
+import { ScheduleService, formatDateYMD, getDayName } from '../services/ScheduleService.js';
 import { PushService } from '../services/PushService.js';
 import { EmailService } from '../services/EmailService.js';
+import { ensureDailyConstantDuty } from '../controllers/duty.controller.js';
 
 /**
  * Execute the twice-daily staff & admin duty operational briefing
@@ -15,6 +17,22 @@ import { EmailService } from '../services/EmailService.js';
  */
 export async function runDailyDutyRemindersJob({ slot, force = false } = {}) {
   const todayYmd = formatDateYMD(new Date());
+
+  // Sunday rule: Suppress mail and web push notifications on Sunday as no one is on duty
+  if (getDayName(todayYmd) === 'sunday') {
+    console.log(`[dailyDutyReminders] Today is Sunday (${todayYmd}). Suppressing all mail and web push notifications as no staff is on duty.`);
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'Sunday - no staff on duty, notifications removed',
+      date: todayYmd,
+      staffNotifiedCount: 0,
+      adminsNotifiedCount: 0,
+      onDutyStaffCount: 0,
+      travelsCount: 0,
+      pendingTasksCount: 0,
+    };
+  }
 
   // Determine current briefing slot (Morning vs Afternoon)
   let currentSlot = slot;
@@ -61,7 +79,26 @@ export async function runDailyDutyRemindersJob({ slot, force = false } = {}) {
     passengerName: b.passengerId?.fullName || 'Valued Passenger',
   }));
 
-  // 3. Fetch Today's Duties & Assignments
+  // Also include today's active TravelCards for clients
+  const todayCards = await TravelCard.find({ travelDate: todayYmd, status: { $ne: 'cancelled' } }).lean();
+  for (const card of todayCards) {
+    const firstLeg = card.legs?.[0] || {};
+    formattedTravels.push({
+      flightNumber: firstLeg.flightNumber || 'FLT',
+      airlineName: firstLeg.airline || 'Airline',
+      route: `${firstLeg.originCity || firstLeg.originIata || 'DEP'} → ${firstLeg.destCity || firstLeg.destIata || 'ARR'}`,
+      departureTime: firstLeg.watDepTime || firstLeg.departureTime || '08:00',
+      passengerName: card.passengerName || 'Client',
+      isTravelCard: true,
+    });
+  }
+
+  // 3. Ensure daily constant duty is provisioned for today's on-duty staff
+  await ensureDailyConstantDuty(todayYmd).catch((e) =>
+    console.error('[dailyDutyReminders] Error ensuring daily constant duty:', e)
+  );
+
+  // 4. Fetch Today's Duties & Assignments
   const todayDuties = await Duty.find({ dueDate: todayYmd, status: { $ne: 'cancelled' } }).lean();
   const todayDutyIds = todayDuties.map((d) => d._id);
   const allTodayAssignments = await DutyAssignment.find({
@@ -72,7 +109,7 @@ export async function runDailyDutyRemindersJob({ slot, force = false } = {}) {
     .populate('staffId', 'name email')
     .lean();
 
-  // 4. Send Briefings to ON-DUTY STAFF
+  // 5. Send Briefings to ON-DUTY STAFF
   let staffNotifiedCount = 0;
   for (const item of onDutyStaff) {
     if (!item.user) continue;

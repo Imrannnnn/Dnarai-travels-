@@ -186,6 +186,8 @@ function generateWhatsAppMessage(data, settings) {
 
   // 3. Return Section
   if (isReturn) {
+    sections.push('*RETURN FLIGHT*')
+
     if (returnDateStr) {
       sections.push(`*${returnDateStr}*`)
     }

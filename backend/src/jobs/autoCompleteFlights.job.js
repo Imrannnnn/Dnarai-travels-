@@ -1,11 +1,17 @@
 import { Booking } from '../models/Booking.js';
 import { AuditService } from '../services/AuditService.js';
+import { autoExpireTravelCards } from '../controllers/travelCard.controller.js';
 
 export async function runAutoCompleteFlightsJob() {
     console.log('[job][autoComplete] Starting flight auto-completion check...');
     const now = new Date();
 
     try {
+        // Auto-expire travel cards whose flights have expired
+        await autoExpireTravelCards().catch((err) =>
+            console.error('[job][autoComplete] Error auto-expiring travel cards:', err)
+        );
+
         const passedBookings = await Booking.find({
             departureDateTimeUtc: { $lt: now },
             status: { $in: ['confirmed', 'updated'] }

@@ -5,6 +5,7 @@ import TravelCardPreview from './TravelCardPreview'
 import WeatherCardManager from './WeatherCardManager'
 import { convertFlightTimeToWat, resolveStateName } from '../../utils/travelCardTime'
 import { exportCardAsImage, exportCardAsPdf } from '../../utils/cardExport'
+import { fetchTravelCards, createTravelCard, deleteTravelCard } from '../../data/api'
 
 // Helper to generate a blank itinerary leg
 const createEmptyLeg = () => ({
@@ -59,6 +60,148 @@ export default function TravelCardManager({
   const [viewMode, setViewMode] = useState('split') // 'split' | 'full'
 
   const cardRef = useRef(null)
+
+  // Shared travel cards across all staff & admin
+  const [savedCards, setSavedCards] = useState([])
+  const [isLoadingCards, setIsLoadingCards] = useState(false)
+  const [isSavingCard, setIsSavingCard] = useState(false)
+  const [saveFeedback, setSaveFeedback] = useState(null)
+  const [savedCardsFilter, setSavedCardsFilter] = useState('active') // 'active' | 'expired' | 'all'
+  const [activeManagerTab, setActiveManagerTab] = useState('generator') // 'generator' | 'saved-cards'
+  const [savedCardsSearch, setSavedCardsSearch] = useState('')
+
+  const loadSavedCards = async (filter = savedCardsFilter) => {
+    setIsLoadingCards(true)
+    try {
+      const res = await fetchTravelCards({ status: filter })
+      if (res?.ok && Array.isArray(res.cards)) {
+        setSavedCards(res.cards)
+      }
+    } catch (err) {
+      console.error('Failed to load saved travel cards:', err)
+    } finally {
+      setIsLoadingCards(false)
+    }
+  }
+
+  useEffect(() => {
+    loadSavedCards(savedCardsFilter)
+  }, [savedCardsFilter])
+
+  const handleSaveCard = async () => {
+    if (!passengerName.trim()) {
+      alert('Please enter a passenger/client name before saving.')
+      return
+    }
+
+    setIsSavingCard(true)
+    try {
+      const payload = {
+        passengerName: passengerName.trim(),
+        passengerId: selectedPassengerId || undefined,
+        clientMode,
+        greeting,
+        cardTitle,
+        showTimes,
+        legs,
+      }
+
+      const res = await createTravelCard(payload)
+      if (res?.ok) {
+        const flightDate = res.travelCard?.travelDate || 'the flight date'
+        const assignedMsg = res.assignedCount > 0
+          ? `Task assigned to ${res.assignedCount} staff member(s) on duty.`
+          : 'Task queued for staff rostered on this date.'
+        setSaveFeedback({
+          type: 'success',
+          message: `✅ Travel Card saved! Reminder task automatically added for on-duty staff on ${flightDate} at 8:00 AM (${assignedMsg}).`,
+        })
+        loadSavedCards(savedCardsFilter)
+        setTimeout(() => setSaveFeedback(null), 7000)
+      } else {
+        alert(res?.message || 'Could not save travel card')
+      }
+    } catch (err) {
+      console.error('Failed to save travel card:', err)
+      alert(`Error saving travel card: ${err.message}`)
+    } finally {
+      setIsSavingCard(false)
+    }
+  }
+
+  const handleLoadSavedCard = (card) => {
+    setPassengerName(card.passengerName || '')
+    setSelectedPassengerId(card.passengerId?._id || card.passengerId || '')
+    setClientMode(card.clientMode || 'manual')
+    setGreeting(card.greeting || 'INTERNAL TRAVEL CARD')
+    setCardTitle(card.cardTitle || 'Journey & Time-Zone Overview')
+    if (Array.isArray(card.legs) && card.legs.length > 0) {
+      setLegs(card.legs.map((l) => ({ ...createEmptyLeg(), ...l })))
+    }
+    setActiveManagerTab('generator')
+    setSaveFeedback({
+      type: 'info',
+      message: `Loaded Travel Card for "${card.passengerName}" into generator preview.`,
+    })
+    setTimeout(() => setSaveFeedback(null), 4000)
+  }
+
+  const handleDeleteSavedCard = async (cardId, name) => {
+    if (!window.confirm(`Are you sure you want to delete the travel card for "${name}"?`)) return
+    try {
+      const res = await deleteTravelCard(cardId)
+      if (res?.ok) {
+        setSavedCards((prev) => prev.filter((c) => c._id !== cardId))
+      }
+    } catch (err) {
+      alert(`Could not delete card: ${err.message}`)
+    }
+  }
+
+  const generateGroupReminderMessage = (card) => {
+    const pName = card.passengerName || 'Client'
+    const dateStr = card.travelDate || 'your flight date'
+    const legsList = (card.legs || [])
+      .map((l, i) => {
+        const timeInfo = l.watDepTime ? `${l.departureTime || ''} (WAT: ${l.watDepTime})` : l.departureTime || ''
+        return `*Flight ${i + 1}:* ${l.airline || 'Airline'} ${l.flightNumber || ''}\n*Route:* ${l.originCity || l.originIata} → ${l.destCity || l.destIata}\n*Departure:* ${l.departureDate || dateStr} at ${timeInfo}`
+      })
+      .join('\n\n')
+
+    return `*Flight Reminder: D.Narai Travels*\n\nDear *${pName}*,\nHere is the reminder for your upcoming flight on *${dateStr}*:\n\n${legsList}\n\nPlease ensure you arrive at the airport at least 2 hours before departure time for check-in and security protocols.\n\n-~ *D.Narai*\n*Our services end when you successfully arrive at your destination*`
+  }
+
+  const handleShareGroupReminder = (card) => {
+    const text = generateGroupReminderMessage(card)
+    const encoded = encodeURIComponent(text)
+    window.open(`https://wa.me/?text=${encoded}`, '_blank')
+  }
+
+  const handleCopyGroupReminder = async (card) => {
+    const text = generateGroupReminderMessage(card)
+    try {
+      await navigator.clipboard.writeText(text)
+      setSaveFeedback({
+        type: 'success',
+        message: `Copied WhatsApp flight reminder text for ${card.passengerName}!`,
+      })
+      setTimeout(() => setSaveFeedback(null), 3500)
+    } catch (_e) {
+      // ignore
+    }
+  }
+
+  const filteredSavedCards = useMemo(() => {
+    if (!savedCardsSearch.trim()) return savedCards
+    const q = savedCardsSearch.toLowerCase()
+    return savedCards.filter((card) => {
+      const name = (card.passengerName || '').toLowerCase()
+      const summary = (card.flightSummary || '').toLowerCase()
+      const date = (card.travelDate || '').toLowerCase()
+      const legsText = (card.legs || []).map((l) => `${l.airline} ${l.flightNumber} ${l.originCity} ${l.destCity}`).join(' ').toLowerCase()
+      return name.includes(q) || summary.includes(q) || date.includes(q) || legsText.includes(q)
+    })
+  }, [savedCards, savedCardsSearch])
 
   // Close fullscreen modal with Escape key
   useEffect(() => {
@@ -478,6 +621,21 @@ export default function TravelCardManager({
           </button>
 
           <button
+            type="button"
+            disabled={isSavingCard}
+            onClick={handleSaveCard}
+            className="px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md shadow-emerald-600/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+            title="Save travel card & schedule duty task for on-duty staff on flight date"
+          >
+            {isSavingCard ? (
+              <Lucide.Loader2 size={15} className="animate-spin" />
+            ) : (
+              <Lucide.Save size={15} />
+            )}
+            <span>Save & Schedule Task</span>
+          </button>
+
+          <button
             disabled={isExporting !== null}
             onClick={() => handleExport('png')}
             className="px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl bg-[#00456E] hover:bg-[#0c3b5e] text-white text-xs font-bold shadow-md shadow-[#00456E]/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
@@ -529,6 +687,282 @@ export default function TravelCardManager({
         </div>
       </div>
 
+      {/* Save / operational notification feedback */}
+      {saveFeedback && (
+        <div
+          className={clsx(
+            'px-4 py-3 rounded-2xl text-xs font-bold flex items-center gap-2.5 animate-in fade-in duration-200 border',
+            saveFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-ocean-50 border-ocean-200 text-ocean-900'
+          )}
+        >
+          {saveFeedback.type === 'success' ? (
+            <Lucide.CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+          ) : (
+            <Lucide.Info size={16} className="text-ocean-600 shrink-0" />
+          )}
+          <span>{saveFeedback.message}</span>
+        </div>
+      )}
+
+      {/* Sub-tab Navigation: Card Generator vs Saved Travel Cards */}
+      <div className="flex items-center justify-between flex-wrap gap-3 pb-2 border-b border-slate-200">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveManagerTab('generator')}
+            className={clsx(
+              'px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2',
+              activeManagerTab === 'generator'
+                ? 'bg-[#00456E] text-white shadow-sm'
+                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+            )}
+          >
+            <Lucide.PenTool size={14} />
+            <span>Card Generator & Editor</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveManagerTab('saved-cards')}
+            className={clsx(
+              'px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2',
+              activeManagerTab === 'saved-cards'
+                ? 'bg-[#00456E] text-white shadow-sm'
+                : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+            )}
+          >
+            <Lucide.FolderHeart size={14} />
+            <span>Saved Travel Cards</span>
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500 text-white">
+              {savedCards.filter((c) => c.status === 'active').length}
+            </span>
+          </button>
+        </div>
+
+        {activeManagerTab === 'saved-cards' && (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-500 font-medium">Filter:</span>
+            <button
+              type="button"
+              onClick={() => setSavedCardsFilter('active')}
+              className={clsx(
+                'px-3 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5',
+                savedCardsFilter === 'active'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              )}
+            >
+              <span className="h-2 w-2 rounded-full bg-emerald-300 animate-pulse"></span>
+              <span>Active Flights (Saved)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSavedCardsFilter('expired')}
+              className={clsx(
+                'px-3 py-1 rounded-lg text-xs font-bold transition-all',
+                savedCardsFilter === 'expired'
+                  ? 'bg-slate-700 text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              )}
+            >
+              <span>Flight Expired</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSavedCardsFilter('all')}
+              className={clsx(
+                'px-3 py-1 rounded-lg text-xs font-bold transition-all',
+                savedCardsFilter === 'all'
+                  ? 'bg-slate-700 text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              )}
+            >
+              <span>All</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {activeManagerTab === 'saved-cards' ? (
+        <div className="space-y-5">
+          {/* Search Bar & Refresh */}
+          <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex-1 max-w-md relative">
+              <Lucide.Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+              <input
+                type="text"
+                placeholder="Search by client, flight, airline, or city..."
+                value={savedCardsSearch}
+                onChange={(e) => setSavedCardsSearch(e.target.value)}
+                className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:border-ocean-500"
+              />
+            </div>
+
+            <div className="flex items-center gap-3 text-xs text-slate-500 font-medium">
+              <span>Saved cards are visible to all staff & administrators.</span>
+              <button
+                type="button"
+                onClick={() => loadSavedCards(savedCardsFilter)}
+                className="p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 transition-all flex items-center gap-1.5"
+                title="Refresh saved travel cards"
+              >
+                <Lucide.RefreshCw size={14} className={isLoadingCards ? 'animate-spin text-ocean-600' : ''} />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Cards List */}
+          {isLoadingCards ? (
+            <div className="py-16 text-center bg-white rounded-3xl border border-slate-200">
+              <Lucide.Loader2 size={28} className="animate-spin text-ocean-600 mx-auto mb-2" />
+              <p className="text-xs text-slate-500 font-bold">Loading travel cards...</p>
+            </div>
+          ) : filteredSavedCards.length === 0 ? (
+            <div className="py-16 text-center bg-white rounded-3xl border border-dashed border-slate-300 p-8">
+              <div className="h-12 w-12 rounded-2xl bg-ocean-50 text-ocean-600 flex items-center justify-center mx-auto mb-3">
+                <Lucide.FolderHeart size={24} />
+              </div>
+              <h3 className="text-sm font-black text-slate-800 uppercase tracking-wider">No Travel Cards Found</h3>
+              <p className="text-xs text-slate-500 max-w-sm mx-auto mt-1 mb-4">
+                {savedCardsFilter === 'active'
+                  ? 'There are no active upcoming travel cards. Create one using the Card Generator!'
+                  : 'No travel cards match the selected filter.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveManagerTab('generator')}
+                className="px-4 py-2 bg-ocean-600 hover:bg-ocean-700 text-white rounded-xl text-xs font-black inline-flex items-center gap-2 shadow-sm"
+              >
+                <Lucide.Plus size={14} />
+                <span>Create New Travel Card</span>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredSavedCards.map((card) => {
+                const isExpired = card.status === 'expired'
+                const firstLeg = card.legs?.[0] || {}
+                const dateStr = card.travelDate || ''
+                return (
+                  <div
+                    key={card._id}
+                    className="bg-white rounded-3xl p-5 border border-slate-200 hover:border-ocean-300 shadow-xs hover:shadow-md transition-all flex flex-col justify-between gap-4"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3 mb-3">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-black text-slate-900">{card.passengerName}</span>
+                            <span
+                              className={clsx(
+                                'px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider',
+                                isExpired
+                                  ? 'bg-slate-100 text-slate-600'
+                                  : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              )}
+                            >
+                              {isExpired ? 'Flight Expired' : 'Active Flight'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 font-medium mt-0.5">
+                            Created by: {card.createdByName || 'Staff'} • {card.createdAt ? new Date(card.createdAt).toLocaleDateString() : ''}
+                          </p>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <span className="text-xs font-black text-ocean-700 block">
+                            📅 {dateStr}
+                          </span>
+                          <span className="text-[10px] text-slate-400">
+                            {firstLeg.watDepTime ? `WAT: ${firstLeg.watDepTime}` : firstLeg.departureTime || ''}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Legs Overview */}
+                      <div className="space-y-2 mb-3">
+                        {(card.legs || []).map((leg, lIdx) => (
+                          <div key={lIdx} className="bg-slate-50 rounded-xl p-2.5 text-xs border border-slate-100 flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-slate-800">
+                                {leg.originCity || leg.originIata}
+                              </span>
+                              <Lucide.ArrowRight size={12} className="text-slate-400" />
+                              <span className="font-bold text-slate-800">
+                                {leg.destCity || leg.destIata}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-medium">
+                              {leg.airline} {leg.flightNumber}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="text-[11px] text-slate-500 bg-sky-50/70 p-2.5 rounded-xl border border-sky-100 flex items-center gap-2">
+                        <Lucide.Clock size={13} className="text-sky-600 shrink-0" />
+                        <span>
+                          {isExpired
+                            ? 'Flight schedule passed. Retained in historical records.'
+                            : 'Saved until flight expires. Automated 8:00 AM reminder task is scheduled.'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Actions */}
+                    <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => handleLoadSavedCard(card)}
+                        className="px-3 py-1.5 rounded-xl bg-ocean-50 hover:bg-ocean-100 text-ocean-700 text-xs font-bold transition-all flex items-center gap-1.5"
+                        title="Load into generator to edit or re-export image/PDF"
+                      >
+                        <Lucide.PenTool size={13} />
+                        <span>Open in Generator</span>
+                      </button>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyGroupReminder(card)}
+                          className="px-2.5 py-1.5 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 text-xs font-bold transition-all flex items-center gap-1"
+                          title="Copy flight reminder text for WhatsApp group"
+                        >
+                          <Lucide.Copy size={13} />
+                          <span className="hidden sm:inline">Copy Reminder</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleShareGroupReminder(card)}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm"
+                          title="Send flight reminder to WhatsApp group"
+                        >
+                          <Lucide.Send size={13} />
+                          <span>Send to Group</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSavedCard(card._id, card.passengerName)}
+                          className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-all"
+                          title="Delete card"
+                        >
+                          <Lucide.Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
       {/* Export notification feedback */}
       {exportFeedback && (
         <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-3 rounded-2xl text-xs font-bold flex items-center gap-2 animate-in fade-in duration-200">
@@ -1074,6 +1508,8 @@ export default function TravelCardManager({
           </div>
         </div>
       </div>
+      </>
+      )}
 
       {/* ======================================================== */}
       {/* FULLSCREEN IMMERSIVE LIGHTBOX MODAL                      */}

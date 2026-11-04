@@ -243,6 +243,8 @@ export const QuotationService = {
 
     // 3. Return Section (if applicable)
     if (isReturn) {
+      sections.push("*RETURN FLIGHT*");
+
       if (returnDateStr) {
         sections.push(`*${returnDateStr}*`);
       }
@@ -262,7 +264,7 @@ export const QuotationService = {
     }
 
     // 4. Service Charge Notice
-    const tripTypeLabel = isReturn ? 'two-way' : 'one-way';
+    const tripTypeLabel = isReturn ? 'Return' : 'One-way';
     let serviceChargeLine = `*Service Charge:* ₦${formatCurrency(serviceChargePerPerson)} per person for a ${tripTypeLabel} local ticket`;
     if (passengerCount > 1) {
       serviceChargeLine += ` (Total: ₦${formatCurrency(totalServiceCharge)} for ${passengerCount} passengers)`;

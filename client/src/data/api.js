@@ -437,6 +437,36 @@ export async function triggerDailyBriefing({ slot, baseUrl, token } = {}) {
   })
 }
 
+export async function fetchConstantDuties({ baseUrl, token } = {}) {
+  return request('/api/duties/constant-tasks', { baseUrl, token })
+}
+
+export async function updateConstantDuties({ constantDuties, baseUrl, token } = {}) {
+  return request('/api/duties/constant-tasks', {
+    method: 'PUT',
+    body: { constantDuties },
+    baseUrl,
+    token,
+  })
+}
+
+export async function addGoalToDailyDuty({ text, targetDate, baseUrl, token } = {}) {
+  return request('/api/duties/today-goals', {
+    method: 'POST',
+    body: { text, targetDate },
+    baseUrl,
+    token,
+  })
+}
+
+export async function fetchDutyAnalytics({ year, month, staffId, baseUrl, token } = {}) {
+  let path = '/api/duties/analytics?'
+  if (year) path += `year=${encodeURIComponent(year)}&`
+  if (month && month !== 'all') path += `month=${encodeURIComponent(month)}&`
+  if (staffId && staffId !== 'all') path += `staffId=${encodeURIComponent(staffId)}&`
+  return request(path.replace(/[&?]$/, ''), { baseUrl, token })
+}
+
 export async function subscribeWebPush({ subscription, baseUrl, token } = {}) {
   return request('/api/auth/web-push/subscribe', {
     method: 'POST',
@@ -465,5 +495,42 @@ export async function getWebPushStatus({ baseUrl, token } = {}) {
 
 export function getApiBaseUrl() {
   return import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000'
+}
+
+// ----------------------------------------------------
+// Travel Card APIs (Visible to All Staff & Admin)
+// ----------------------------------------------------
+export async function fetchTravelCards({ status = 'active', baseUrl, token } = {}) {
+  const query = status ? `?status=${encodeURIComponent(status)}` : ''
+  return request(`/api/travel-cards${query}`, {
+    method: 'GET',
+    baseUrl,
+    token,
+  })
+}
+
+export async function createTravelCard(cardData, { baseUrl, token } = {}) {
+  return request('/api/travel-cards', {
+    method: 'POST',
+    body: cardData,
+    baseUrl,
+    token,
+  })
+}
+
+export async function fetchTravelCardById(id, { baseUrl, token } = {}) {
+  return request(`/api/travel-cards/${id}`, {
+    method: 'GET',
+    baseUrl,
+    token,
+  })
+}
+
+export async function deleteTravelCard(id, { baseUrl, token } = {}) {
+  return request(`/api/travel-cards/${id}`, {
+    method: 'DELETE',
+    baseUrl,
+    token,
+  })
 }
 

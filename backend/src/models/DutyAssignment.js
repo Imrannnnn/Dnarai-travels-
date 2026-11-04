@@ -36,6 +36,10 @@ const DutyAssignmentSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
     },
+    isDailyConstant: {
+      type: Boolean,
+      default: false,
+    },
     notes: {
       type: String,
       trim: true,
@@ -46,6 +50,7 @@ const DutyAssignmentSchema = new mongoose.Schema(
         text: { type: String, required: true, trim: true },
         completed: { type: Boolean, default: false },
         completedAt: { type: Date },
+        isConstant: { type: Boolean, default: false },
       },
     ],
     percentageDone: {

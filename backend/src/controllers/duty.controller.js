@@ -5,9 +5,11 @@ import { User } from '../models/User.js';
 import { Notification } from '../models/Notification.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { Booking } from '../models/Booking.js';
+import { TravelCard } from '../models/TravelCard.js';
+import { AgencySettings } from '../models/AgencySettings.js';
 import { PushService } from '../services/PushService.js';
 import { EmailService } from '../services/EmailService.js';
-import { ScheduleService, formatDateYMD } from '../services/ScheduleService.js';
+import { ScheduleService, formatDateYMD, getDayName } from '../services/ScheduleService.js';
 import { runDailyDutyRemindersJob } from '../jobs/dailyDutyReminders.job.js';
 
 /**
@@ -29,6 +31,12 @@ function isOverdue(dueDate, dueTime = '23:59') {
  */
 export async function checkOverdueDutyChecklists() {
   try {
+    const todayYmd = formatDateYMD(new Date());
+    // Sunday rule: No staff on duty on Sunday, remove overdue notifications
+    if (getDayName(todayYmd) === 'sunday') {
+      return { checked: 0, alerted: 0, skipped: true, reason: 'Sunday - no staff on duty' };
+    }
+
     const overdueAssignments = await DutyAssignment.find({
       status: { $in: ['pending', 'in_progress'] },
       overdueAlertSentAt: null,
@@ -116,6 +124,107 @@ export async function checkOverdueDutyChecklists() {
     console.error('[checkOverdueDutyChecklists] Error running overdue check:', error);
     return { error: error.message };
   }
+}
+
+/**
+ * Ensure daily constant duty and assignments exist for a given date
+ * @param {string} targetYmd - Date in YYYY-MM-DD
+ * @returns {Promise<{ duty: Object, assignments: Array } | null>}
+ */
+export async function ensureDailyConstantDuty(targetYmd) {
+  if (!targetYmd || getDayName(targetYmd) === 'sunday') {
+    return null; // Sunday: No duties/goals provisioned
+  }
+
+  // 1. Get staff on duty for this date
+  const onDutyStaff = await ScheduleService.getStaffOnDuty(targetYmd);
+  if (!onDutyStaff || onDutyStaff.length === 0) {
+    return null;
+  }
+
+  // 2. Fetch current constant tasks from AgencySettings
+  const settings = await AgencySettings.getSettings();
+  const constantTasks = (settings.dailyConstantDuties || [])
+    .filter((t) => t.enabled !== false)
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+
+  if (constantTasks.length === 0) {
+    return null;
+  }
+
+  // 3. Find or create the primary Daily Constant Duty document for this date
+  let duty = await Duty.findOne({
+    dueDate: targetYmd,
+    isDailyConstant: true,
+    status: { $ne: 'cancelled' },
+  });
+
+  const targetStaffIds = onDutyStaff.map((item) => String(item.user._id));
+
+  if (!duty) {
+    // Find an admin user to be createdBy
+    let admin = await User.findOne({ role: 'admin' });
+    if (!admin) {
+      admin = onDutyStaff[0]?.user;
+    }
+
+    const dutyChecklist = constantTasks.map((t) => ({
+      id: t.id || new mongoose.Types.ObjectId().toString(),
+      text: t.text,
+      isConstant: true,
+    }));
+
+    duty = await Duty.create({
+      title: 'Daily Flight & Operations Routine',
+      description:
+        'Daily constant operational checklist for on-duty staff. Check upcoming flights within 24 hours & 7 days, verify route and schedule changes, and complete daily routines.',
+      dueDate: targetYmd,
+      dueTime: '17:00',
+      priority: 'high',
+      assignmentType: 'on_duty',
+      isDailyConstant: true,
+      sendPush: false,
+      sendEmail: false,
+      createdBy: admin?._id || onDutyStaff[0]?.user?._id,
+      status: 'pending',
+      checklist: dutyChecklist,
+    });
+  }
+
+  // 4. Ensure each on-duty staff member has an assignment
+  const existingAssignments = await DutyAssignment.find({
+    dutyId: duty._id,
+    staffId: { $in: targetStaffIds },
+  });
+
+  const assignedStaffIdSet = new Set(existingAssignments.map((a) => String(a.staffId)));
+  const newAssignments = [];
+
+  for (const item of onDutyStaff) {
+    const staffUser = item.user;
+    const sId = String(staffUser._id);
+    if (!assignedStaffIdSet.has(sId)) {
+      const assignment = await DutyAssignment.create({
+        dutyId: duty._id,
+        staffId: staffUser._id,
+        assignmentSource: 'SCHEDULE',
+        status: 'pending',
+        isDailyConstant: true,
+        assignedAt: new Date(),
+        checklist: duty.checklist.map((c) => ({
+          id: c.id,
+          text: c.text,
+          completed: false,
+          completedAt: null,
+          isConstant: c.isConstant !== false,
+        })),
+        percentageDone: 0,
+      });
+      newAssignments.push(assignment);
+    }
+  }
+
+  return { duty, assignments: [...existingAssignments, ...newAssignments] };
 }
 
 export const dutyController = {
@@ -239,8 +348,11 @@ export const dutyController = {
             if (err?.code !== 11000) console.error('[Notification] Error creating in-app record:', err);
           });
 
+          // Sunday rule: No mail or web push notification for Sunday as no one is on duty
+          const isSundayDueDate = getDayName(dueDate) === 'sunday';
+
           // 5. Dynamic Push Notification (Strictly to assigned staff member)
-          if (sendPush) {
+          if (sendPush && !isSundayDueDate) {
             PushService.sendPushNotification(user, {
               title: '📋 New Duty Assigned',
               body: `${duty.title} — Due ${duty.dueDate} at ${duty.dueTime}`,
@@ -251,7 +363,7 @@ export const dutyController = {
           }
 
           // 6. Dynamic Email Notification (Strictly to assigned staff member)
-          if (sendEmail && user.email) {
+          if (sendEmail && user.email && !isSundayDueDate) {
             EmailService.sendDutyAssignedEmail({
               email: user.email,
               staffName: user.name || user.email.split('@')[0],
@@ -368,6 +480,19 @@ export const dutyController = {
     try {
       const staffId = req.user.sub;
       const todayYmd = formatDateYMD(new Date());
+      const isSunday = getDayName(todayYmd) === 'sunday';
+
+      // Check if this staff member is currently on duty today
+      const onDutyList = await ScheduleService.getStaffOnDuty(todayYmd);
+      const isCurrentlyOnDuty = !isSunday && onDutyList.some((item) => String(item.user._id) === String(staffId));
+      const todayScheduleInfo = !isSunday ? onDutyList.find((item) => String(item.user._id) === String(staffId)) : null;
+
+      // If on duty today and not Sunday, ensure daily constant duty & assignment exists
+      if (isCurrentlyOnDuty && !isSunday) {
+        await ensureDailyConstantDuty(todayYmd).catch((e) =>
+          console.error('[getMyDuties] Error ensuring daily constant duty:', e)
+        );
+      }
 
       // Query assignments for this staff member
       const assignments = await DutyAssignment.find({ staffId })
@@ -377,11 +502,6 @@ export const dutyController = {
         })
         .sort({ createdAt: -1 })
         .lean();
-
-      // Check if this staff member is currently on duty today
-      const onDutyList = await ScheduleService.getStaffOnDuty(todayYmd);
-      const isCurrentlyOnDuty = onDutyList.some((item) => String(item.user._id) === String(staffId));
-      const todayScheduleInfo = onDutyList.find((item) => String(item.user._id) === String(staffId));
 
       // Query today's flight travels / departures
       const startOfDay = new Date(`${todayYmd}T00:00:00.000Z`);
@@ -411,6 +531,26 @@ export const dutyController = {
         status: b.status,
       }));
 
+      // Also include active TravelCards for today
+      const todayCards = await TravelCard.find({ travelDate: todayYmd, status: { $ne: 'cancelled' } }).lean();
+      for (const card of todayCards) {
+        const firstLeg = card.legs?.[0] || {};
+        todayTravels.push({
+          _id: card._id,
+          flightNumber: firstLeg.flightNumber || 'FLT',
+          airlineName: firstLeg.airline || 'Airline',
+          originCity: firstLeg.originCity || firstLeg.originIata || 'DEP',
+          originIata: firstLeg.originIata || '',
+          destCity: firstLeg.destCity || firstLeg.destIata || 'ARR',
+          destIata: firstLeg.destIata || '',
+          departureTime: firstLeg.watDepTime || firstLeg.departureTime || '08:00',
+          passengerName: card.passengerName || 'Client',
+          status: card.status,
+          isTravelCard: true,
+          travelCardId: card._id,
+        });
+      }
+
       // Annotate each assignment with effective status
       const formatted = assignments
         .filter((a) => a.dutyId) // Filter out deleted parent duties if any
@@ -426,6 +566,7 @@ export const dutyController = {
 
       res.json({
         ok: true,
+        isSunday,
         isCurrentlyOnDuty,
         todayScheduleInfo: todayScheduleInfo
           ? {
@@ -797,6 +938,413 @@ export const dutyController = {
       });
 
       res.json({ ok: true, message: 'Duty and its assignments deleted successfully' });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * Get configured constant duty tasks (Staff and Admin)
+   */
+  async getConstantDuties(req, res, next) {
+    try {
+      const settings = await AgencySettings.getSettings();
+      res.json({
+        ok: true,
+        constantDuties: settings.dailyConstantDuties || [],
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * Update constant duty tasks (Admin only)
+   * Also syncs changes to today's active daily constant duty checklist
+   */
+  async updateConstantDuties(req, res, next) {
+    try {
+      const { constantDuties } = req.body;
+      if (!Array.isArray(constantDuties) || constantDuties.length === 0) {
+        return res.status(400).json({ ok: false, message: 'constantDuties must be a non-empty array' });
+      }
+
+      const cleaned = constantDuties
+        .map((item, idx) => ({
+          id: item.id || new mongoose.Types.ObjectId().toString(),
+          text: (item.text || '').trim(),
+          enabled: item.enabled !== false,
+          order: typeof item.order === 'number' ? item.order : idx,
+        }))
+        .filter((item) => item.text.length > 0);
+
+      if (cleaned.length === 0) {
+        return res.status(400).json({ ok: false, message: 'At least one constant duty text is required' });
+      }
+
+      const settings = await AgencySettings.getSettings();
+      settings.dailyConstantDuties = cleaned;
+      settings.updatedBy = req.user.sub;
+      await settings.save();
+
+      // Sync to today's daily constant duty if it exists and is not completed
+      const todayYmd = formatDateYMD(new Date());
+      const todayDuty = await Duty.findOne({
+        dueDate: todayYmd,
+        isDailyConstant: true,
+        status: { $in: ['pending', 'in_progress'] },
+      });
+
+      if (todayDuty) {
+        // Preserve any custom/manual goals added by admin
+        const manualItems = (todayDuty.checklist || []).filter((i) => !i.isConstant);
+        const newConstantItems = cleaned
+          .filter((t) => t.enabled)
+          .map((t) => ({ id: t.id, text: t.text, isConstant: true }));
+
+        todayDuty.checklist = [...newConstantItems, ...manualItems];
+        await todayDuty.save();
+
+        // Sync to active assignments for today's duty
+        const assignments = await DutyAssignment.find({
+          dutyId: todayDuty._id,
+          status: { $in: ['pending', 'in_progress'] },
+        });
+
+        for (const assign of assignments) {
+          const existingCompletedMap = new Map();
+          for (const item of assign.checklist || []) {
+            if (item.completed) {
+              existingCompletedMap.set(item.text.trim().toLowerCase(), {
+                completed: true,
+                completedAt: item.completedAt,
+              });
+            }
+          }
+
+          const updatedChecklist = todayDuty.checklist.map((item) => {
+            const prev = existingCompletedMap.get(item.text.trim().toLowerCase());
+            return {
+              id: item.id,
+              text: item.text,
+              isConstant: Boolean(item.isConstant),
+              completed: Boolean(prev?.completed),
+              completedAt: prev?.completedAt || null,
+            };
+          });
+
+          const total = updatedChecklist.length;
+          const done = updatedChecklist.filter((i) => i.completed).length;
+          assign.checklist = updatedChecklist;
+          assign.percentageDone = total > 0 ? Math.round((done / total) * 100) : 0;
+          await assign.save();
+        }
+      }
+
+      // Audit log
+      await AuditLog.create({
+        actorUserId: req.user.sub,
+        actorType: 'user',
+        action: 'UPDATE_CONSTANT_DUTIES',
+        entityType: 'AgencySettings',
+        entityId: settings._id,
+        diff: { constantDuties: cleaned },
+      }).catch((e) => console.error('[AuditLog] updateConstantDuties error:', e));
+
+      res.json({
+        ok: true,
+        message: 'Constant duties updated successfully',
+        constantDuties: settings.dailyConstantDuties,
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * Add a custom/manual goal to today's daily duty alongside constant goals (Admin only)
+   */
+  async addGoalToTodayDuty(req, res, next) {
+    try {
+      const { text, targetDate } = req.body;
+      if (!text || !text.trim()) {
+        return res.status(400).json({ ok: false, message: 'Goal text is required' });
+      }
+
+      const todayYmd = targetDate || formatDateYMD(new Date());
+      if (getDayName(todayYmd) === 'sunday') {
+        return res.status(400).json({ ok: false, message: 'Cannot add duty goals for Sunday: office is off-duty.' });
+      }
+
+      // Ensure daily duty exists for today
+      await ensureDailyConstantDuty(todayYmd);
+
+      let duty = await Duty.findOne({
+        dueDate: todayYmd,
+        isDailyConstant: true,
+        status: { $ne: 'cancelled' },
+      });
+
+      if (!duty) {
+        return res.status(404).json({
+          ok: false,
+          message: 'No active daily duty found for this date. Check that staff is scheduled on duty.',
+        });
+      }
+
+      const newItemId = new mongoose.Types.ObjectId().toString();
+      const newGoalItem = {
+        id: newItemId,
+        text: text.trim(),
+        isConstant: false, // Custom / Manual goal
+      };
+
+      duty.checklist.push(newGoalItem);
+      await duty.save();
+
+      // Update all assignments for this duty
+      const assignments = await DutyAssignment.find({ dutyId: duty._id });
+      for (const assign of assignments) {
+        assign.checklist.push({
+          id: newItemId,
+          text: text.trim(),
+          completed: false,
+          completedAt: null,
+          isConstant: false,
+        });
+        const total = assign.checklist.length;
+        const done = assign.checklist.filter((i) => i.completed).length;
+        assign.percentageDone = total > 0 ? Math.round((done / total) * 100) : 0;
+        await assign.save();
+      }
+
+      // Audit log
+      await AuditLog.create({
+        actorUserId: req.user.sub,
+        actorType: 'user',
+        action: 'ADD_DUTY_GOAL',
+        entityType: 'Duty',
+        entityId: duty._id,
+        diff: { newGoal: text.trim(), targetDate: todayYmd },
+      }).catch((e) => console.error('[AuditLog] addGoalToTodayDuty error:', e));
+
+      res.json({
+        ok: true,
+        message: 'Manual goal added to daily duty successfully',
+        duty,
+        newGoalItem,
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  /**
+   * Get duty completion & staff productivity analytics by month and year
+   */
+  async getDutyAnalytics(req, res, next) {
+    try {
+      const { year, month, staffId } = req.query;
+      const currentYear = new Date().getFullYear().toString();
+      const targetYear = (year && /^\d{4}$/.test(year)) ? year : currentYear;
+      const userRole = req.user.role;
+      const userId = req.user.sub;
+
+      // Restrict non-admin staff users to their own stats
+      const targetStaffId = userRole === 'admin'
+        ? (staffId && staffId !== 'all' ? staffId : null)
+        : userId;
+
+      // 1. Fetch all non-cancelled duties for the entire target year
+      const yearRegex = new RegExp(`^${targetYear}`);
+      const allYearDuties = await Duty.find({
+        dueDate: { $regex: yearRegex },
+        status: { $ne: 'cancelled' },
+      }).lean();
+
+      const dutyMap = new Map(allYearDuties.map((d) => [String(d._id), d]));
+      const dutyIds = allYearDuties.map((d) => d._id);
+
+      // 2. Query assignments for these duties
+      const assignmentQuery = {
+        dutyId: { $in: dutyIds },
+        status: { $ne: 'cancelled' },
+      };
+      if (targetStaffId) {
+        assignmentQuery.staffId = targetStaffId;
+      }
+
+      const allYearAssignments = await DutyAssignment.find(assignmentQuery)
+        .populate('staffId', 'name email role color')
+        .lean();
+
+      // Helper function to calculate productivity metrics from a list of assignments
+      const computeMetrics = (assignmentList) => {
+        let totalAssigned = 0;
+        let completed = 0;
+        let inProgress = 0;
+        let pending = 0;
+        let overdue = 0;
+        let onTimeCompleted = 0;
+        let totalChecklistItems = 0;
+        let completedChecklistItems = 0;
+
+        for (const a of assignmentList) {
+          const duty = dutyMap.get(String(a.dutyId));
+          if (!duty) continue;
+
+          totalAssigned++;
+          const isDone = a.status === 'completed';
+          const isTaskOverdue = a.status === 'overdue' || (!isDone && isOverdue(duty.dueDate, duty.dueTime));
+
+          if (isDone) {
+            completed++;
+            const completedTime = a.completedAt ? new Date(a.completedAt) : null;
+            const dueTimeStr = duty.dueTime || '23:59';
+            const dueDateTime = new Date(`${duty.dueDate}T${dueTimeStr}:00`);
+            if (!completedTime || completedTime <= dueDateTime) {
+              onTimeCompleted++;
+            }
+          } else if (isTaskOverdue) {
+            overdue++;
+          } else if (a.status === 'in_progress') {
+            inProgress++;
+          } else {
+            pending++;
+          }
+
+          if (Array.isArray(a.checklist)) {
+            totalChecklistItems += a.checklist.length;
+            completedChecklistItems += a.checklist.filter((i) => i.completed).length;
+          }
+        }
+
+        const completionRate = totalAssigned > 0 ? Math.round((completed / totalAssigned) * 100) : 0;
+        const onTimeRate = completed > 0 ? Math.round((onTimeCompleted / completed) * 100) : (totalAssigned > 0 ? 0 : 100);
+        const checklistRate = totalChecklistItems > 0 ? Math.round((completedChecklistItems / totalChecklistItems) * 100) : completionRate;
+
+        // Productivity score: 60% completion rate + 25% checklist rate + 15% on-time completion
+        const productivityScore = totalAssigned > 0
+          ? Math.min(100, Math.round((completionRate * 0.60) + (checklistRate * 0.25) + (onTimeRate * 0.15)))
+          : 0;
+
+        let tier = 'Not Evaluated';
+        let badgeColor = 'slate';
+        if (totalAssigned > 0) {
+          if (productivityScore >= 90) {
+            tier = 'Outstanding';
+            badgeColor = 'emerald';
+          } else if (productivityScore >= 75) {
+            tier = 'High Performer';
+            badgeColor = 'ocean';
+          } else if (productivityScore >= 60) {
+            tier = 'Average';
+            badgeColor = 'blue';
+          } else if (productivityScore >= 40) {
+            tier = 'Needs Attention';
+            badgeColor = 'amber';
+          } else {
+            tier = 'Critical / Low';
+            badgeColor = 'rose';
+          }
+        }
+
+        return {
+          totalAssigned,
+          completed,
+          inProgress,
+          pending,
+          overdue,
+          onTimeCompleted,
+          totalChecklistItems,
+          completedChecklistItems,
+          completionRate,
+          onTimeRate,
+          checklistRate,
+          productivityScore,
+          tier,
+          badgeColor,
+        };
+      };
+
+      // 3. 12-Month Trends for the Selected Year
+      const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const monthlyTrends = monthNames.map((name, idx) => {
+        const mNum = idx + 1;
+        const mAssignments = allYearAssignments.filter((a) => {
+          const duty = dutyMap.get(String(a.dutyId));
+          if (!duty?.dueDate) return false;
+          const m = parseInt(duty.dueDate.split('-')?.[1], 10);
+          return m === mNum;
+        });
+
+        const metrics = computeMetrics(mAssignments);
+        return {
+          month: mNum,
+          monthName: name,
+          ...metrics,
+        };
+      });
+
+      // 4. Filter Assignments for the Selected Month
+      let selectedMonthNum = null;
+      let filteredAssignments = allYearAssignments;
+
+      if (month && month !== 'all') {
+        selectedMonthNum = parseInt(month, 10);
+        if (!isNaN(selectedMonthNum) && selectedMonthNum >= 1 && selectedMonthNum <= 12) {
+          filteredAssignments = allYearAssignments.filter((a) => {
+            const duty = dutyMap.get(String(a.dutyId));
+            if (!duty?.dueDate) return false;
+            return parseInt(duty.dueDate.split('-')?.[1], 10) === selectedMonthNum;
+          });
+        }
+      }
+
+      // 5. Overall Period Summary
+      const periodSummary = computeMetrics(filteredAssignments);
+
+      // 6. Per-Staff Breakdown for the Selected Period
+      const staffMap = new Map();
+      for (const a of filteredAssignments) {
+        if (!a.staffId) continue;
+        const sId = String(a.staffId._id || a.staffId);
+        if (!staffMap.has(sId)) {
+          staffMap.set(sId, {
+            staff: a.staffId,
+            assignments: [],
+          });
+        }
+        staffMap.get(sId).assignments.push(a);
+      }
+
+      const staffProductivity = Array.from(staffMap.values()).map(({ staff, assignments: sAssigns }) => {
+        const metrics = computeMetrics(sAssigns);
+        return {
+          staffId: staff._id,
+          name: staff.name || staff.email?.split('@')[0] || 'Staff Member',
+          email: staff.email,
+          role: staff.role,
+          color: staff.color || '#2563EB',
+          ...metrics,
+        };
+      }).sort((a, b) => b.productivityScore - a.productivityScore || b.completed - a.completed);
+
+      // Top Performer
+      const topPerformer = staffProductivity.length > 0 && staffProductivity[0].totalAssigned > 0
+        ? staffProductivity[0]
+        : null;
+
+      res.json({
+        ok: true,
+        year: targetYear,
+        month: month || 'all',
+        periodSummary,
+        monthlyTrends,
+        staffProductivity,
+        topPerformer,
+        totalStaffEvaluated: staffProductivity.length,
+      });
     } catch (err) {
       next(err);
     }
