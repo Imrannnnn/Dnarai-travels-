@@ -1,54 +1,139 @@
 /**
  * Card Export Utility
- * Bulletproof html2canvas and jsPDF export for D.Narai Travel and Weather Cards.
- * Fixes all misalignment, scrolling offset, font clipping, and dimensions issues.
+ * Pixel-perfect PNG, JPEG, and PDF export for D.Narai Travel and Weather Cards.
+ * Uses the browser's native rendering engine via SVG <foreignObject> (modern-screenshot)
+ * so Flexbox, Grid, typography, custom fonts, gradients, shadows, and SVGs match the
+ * live preview 1:1.
  */
 
-import html2canvas from 'html2canvas'
+import { domToCanvas } from 'modern-screenshot'
 import jsPDF from 'jspdf'
 
 /**
- * Prepares and captures an HTML element into a pixel-perfect canvas.
+ * Waits for all <img> elements inside the target element to finish loading and decoding.
  */
-export async function captureCardCanvas(element, { scale = 2, backgroundColor = '#FAF8F4' } = {}) {
-  if (!element) {
-    throw new Error('Target card element was not found.')
-  }
+async function waitForImages(element) {
+  if (!element || typeof element.querySelectorAll !== 'function') return
 
-  // 1. Ensure all fonts in document are fully loaded and ready
+  const images = Array.from(element.querySelectorAll('img'))
+  if (images.length === 0) return
+
+  await Promise.all(
+    images.map(async (img) => {
+      try {
+        if (!img.complete) {
+          await new Promise((resolve) => {
+            const done = () => resolve()
+            img.addEventListener('load', done, { once: true })
+            img.addEventListener('error', done, { once: true })
+            setTimeout(done, 5000)
+          })
+        }
+        if (typeof img.decode === 'function') {
+          await img.decode().catch(() => {})
+        }
+      } catch {
+        // Ignore individual image decode failures so export can proceed
+      }
+    })
+  )
+}
+
+/**
+ * Waits for web fonts, images, and two animation frames so layout is completely settled.
+ */
+async function waitForRenderReady(element) {
   if (typeof document !== 'undefined' && document.fonts && document.fonts.ready) {
     try {
       await document.fonts.ready
     } catch {
-      // Continue if fonts API fails
+      // Continue if fonts API is unavailable
     }
   }
 
-  // 2. Short settling delay to allow layout and SVGs to stabilize
-  await new Promise((resolve) => setTimeout(resolve, 150))
+  await waitForImages(element)
 
-  // 3. Capture using html2canvas directly targeting the element
-  // DO NOT supply manual x/y or windowWidth overrides: html2canvas natively measures
-  // the element bounds in the cloned document. Setting scrollX/scrollY to 0 prevents scroll shifts.
-  const canvas = await html2canvas(element, {
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    await new Promise((resolve) =>
+      window.requestAnimationFrame(() => window.requestAnimationFrame(resolve))
+    )
+  }
+}
+
+/**
+ * Prepares and captures an HTML element into a pixel-perfect canvas.
+ */
+export async function captureCardCanvas(
+  element,
+  { scale = 2, backgroundColor = '#FAF8F4' } = {}
+) {
+  if (!element) {
+    throw new Error('Target card element was not found.')
+  }
+
+  await waitForRenderReady(element)
+
+  // Measure the un-transformed layout dimensions of the card itself so parent
+  // zoom transforms or responsive scroll containers never stretch or compress it.
+  const rect = element.getBoundingClientRect ? element.getBoundingClientRect() : { width: 0, height: 0 }
+  const width = element.offsetWidth || Math.round(rect.width) || 540
+  const height = element.offsetHeight || Math.round(rect.height) || 720
+
+  const canvas = await domToCanvas(element, {
+    width,
+    height,
     scale,
-    useCORS: true,
-    allowTaint: true,
-    backgroundColor: backgroundColor || '#FAF8F4',
-    logging: false,
-    scrollX: 0,
-    scrollY: 0,
-    onclone: (clonedDoc) => {
-      const clonedEl = clonedDoc.getElementById(element.id)
-      if (clonedEl) {
-        clonedEl.style.transform = 'none'
-        clonedEl.style.webkitTransform = 'none'
-        clonedEl.style.transition = 'none'
-      }
+    backgroundColor: backgroundColor ?? '#FAF8F4',
+    style: {
+      margin: '0',
+      transform: 'none',
+      webkitTransform: 'none',
+      transition: 'none',
+    },
+    font: {
+      preferredFormat: 'woff2',
+    },
+    features: {
+      copyScrollbar: false,
+      restoreScrollPosition: true,
+    },
+    fetch: {
+      requestInit: {
+        mode: 'cors',
+        cache: 'force-cache',
+      },
     },
   })
 
   return canvas
+}
+
+/**
+ * Triggers a browser file download from a canvas without mutating layout.
+ */
+async function downloadCanvas(canvas, filename, mimeType, quality) {
+  if (typeof canvas.toBlob === 'function') {
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, mimeType, quality))
+    if (blob) {
+      const objectUrl = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.download = filename
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+      return
+    }
+  }
+
+  const dataUrl = canvas.toDataURL(mimeType, quality)
+  const link = document.createElement('a')
+  link.href = dataUrl
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
 }
 
 /**
@@ -58,16 +143,15 @@ export async function exportCardAsImage(
   element,
   { filename = 'DNARAI_Card.png', format = 'png', scale = 2, backgroundColor = '#FAF8F4' } = {}
 ) {
-  const canvas = await captureCardCanvas(element, { scale, backgroundColor })
-  const mimeType = format === 'jpeg' || format === 'jpg' ? 'image/jpeg' : 'image/png'
-  const dataUrl = canvas.toDataURL(mimeType, 0.98)
+  const isJpeg = format === 'jpeg' || format === 'jpg'
+  // JPEG does not support alpha transparency; guarantee a solid background.
+  const resolvedBg = isJpeg ? backgroundColor || '#ffffff' : backgroundColor
 
-  const link = document.createElement('a')
-  link.href = dataUrl
-  link.download = filename
-  document.body.appendChild(link)
-  link.click()
-  document.body.removeChild(link)
+  const canvas = await captureCardCanvas(element, { scale, backgroundColor: resolvedBg })
+  const mimeType = isJpeg ? 'image/jpeg' : 'image/png'
+  const quality = isJpeg ? 0.96 : 1.0
+
+  await downloadCanvas(canvas, filename, mimeType, quality)
 
   return { filename, width: canvas.width, height: canvas.height }
 }

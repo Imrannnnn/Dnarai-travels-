@@ -1,15 +1,15 @@
 import { captureCardCanvas, exportCardAsImage, exportCardAsPdf } from './cardExport'
 
-// Mock html2canvas
-jest.mock('html2canvas', () => {
-  return jest.fn().mockImplementation(() => {
+// Mock modern-screenshot
+jest.mock('modern-screenshot', () => ({
+  domToCanvas: jest.fn().mockImplementation(() => {
     return Promise.resolve({
       width: 1620,
       height: 2160,
       toDataURL: jest.fn().mockReturnValue('data:image/png;base64,mockImageData'),
     })
-  })
-})
+  }),
+}))
 
 // Mock jsPDF
 jest.mock('jspdf', () => {
@@ -62,6 +62,25 @@ describe('cardExport utility', () => {
     })
     expect(result.filename).toBe('test_card.png')
     expect(result.width).toBe(1620)
+  })
+
+  it('exports card as JPEG successfully with solid background fallback', async () => {
+    const { domToCanvas } = require('modern-screenshot')
+    const result = await exportCardAsImage(mockElement, {
+      filename: 'test_card.jpg',
+      format: 'jpeg',
+      backgroundColor: null,
+    })
+    expect(result.filename).toBe('test_card.jpg')
+    expect(result.width).toBe(1620)
+    expect(domToCanvas).toHaveBeenCalledWith(
+      mockElement,
+      expect.objectContaining({
+        backgroundColor: '#ffffff',
+        width: 540,
+        height: 720,
+      })
+    )
   })
 
   it('exports card as PDF successfully', async () => {

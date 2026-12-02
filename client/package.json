@@ -17,6 +17,7 @@
     "jspdf": "^4.2.1",
     "lucide-react": "^0.323.0",
     "luxon": "^3.7.2",
+    "modern-screenshot": "^4.7.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-helmet-async": "^3.0.0",

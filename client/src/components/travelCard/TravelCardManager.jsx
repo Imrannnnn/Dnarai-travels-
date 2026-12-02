@@ -441,7 +441,7 @@ export default function TravelCardManager({
 
   // High-Resolution & Perfectly Aligned Export (PNG, JPEG, or PDF)
   const handleExport = async (format = 'png') => {
-    const target = document.getElementById('dnarai-travel-card-export-target')
+    const target = cardRef.current || document.getElementById('dnarai-travel-card-export-target')
     if (!target) {
       alert('Card preview element not found. Please refresh and try again.')
       return
